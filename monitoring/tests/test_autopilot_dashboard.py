@@ -243,8 +243,59 @@ def test_the_events_table_follows_the_time_range_selected_at_the_top_not_a_fixed
     assert "estimates at any range" in description, "increase() extrapolates: the counts are never exact"
     assert "30 days" in description and "only since it started scraping" in description, "what Prometheus holds"
     assert len(panel["targets"]) == 1, "one query, one frame: the columns keep their names"
-    assert expr.endswith(f" or {RANGE_NOTE}"), "a row that says so while the range is shorter than two scrapes can tell"
+    assert f" or label_replace({RANGE_NOTE}" in expr or RANGE_NOTE in expr, "a row that says so while the range is short"
     assert panel["transformations"][0]["id"] == "organize"
+
+
+# every kind of event the service can emit (osac-ci service/): a row of the events table must say what it means
+EVENT_KINDS = {
+    "queued", "ignored", "duplicate", "refused", "found", "plan", "applied", "entry-plan", "entry-applied", "held",
+    "swept", "error", "comment-error", "history-error", "flakes-error", "observe-error", "merge-error", "cost-error",
+    "replay-error", "replayed", "relay", "merge", "merges-rejudged", "request", "pr-event", "cost", "started",
+    "stopped", "history-loaded", "history-pruned",
+}  # fmt: skip
+
+
+def test_every_row_of_the_events_table_has_a_hover_text_that_says_what_the_event_means() -> None:
+    panel = {p["title"]: p for p in panels()}["Events by kind, in the selected time range"]
+    expr = panel["targets"][0]["expr"]
+    for kind in sorted(EVENT_KINDS):
+        found = re.search(r'label_replace\(.*?, "meaning", "([^"]+)", "kind", "' + re.escape(kind) + r'"\)', expr)
+        assert found, f"{kind} has no meaning in the query"
+        text = found.group(1)
+        assert 15 < len(text) <= 260, f"{kind}: a sentence, short enough for a tooltip"
+        assert text.endswith("."), f"{kind}: a sentence"
+    assert expr.count('"meaning", "') >= len(EVENT_KINDS) + 2, "every kind, the short-range line and the fallback"
+    assert 'label_replace(' in expr and expr.endswith('"meaning", "No description of this event yet.", "meaning", "")'), (
+        "a kind the dashboard does not know yet still gets a tooltip, not an empty box"
+    )
+
+
+def test_the_events_column_shows_its_meaning_as_a_tooltip_and_the_meaning_is_not_a_column() -> None:
+    """Grafana 13: the option 'Tooltip from field' is custom.tooltip.field (a field name), and 'Hide in table' is
+    custom.hideFrom.viz (a boolean); other shapes are ignored and the column shows up instead."""
+    panel = {p["title"]: p for p in panels()}["Events by kind, in the selected time range"]
+    props = {o["matcher"]["options"]: {p["id"]: p["value"] for p in o["properties"]} for o in panel["fieldConfig"]["overrides"]}
+    assert props["Event"]["custom.tooltip.field"] == "meaning"
+    assert props["meaning"]["custom.hideFrom.viz"] is True
+    assert panel["fieldConfig"]["defaults"]["custom"]["cellOptions"]["type"] == "auto", "tooltips need the auto cell type"
+    assert "meaning" not in panel["transformations"][0]["options"]["renameByName"], "the field keeps its name"
+
+
+def test_no_hover_text_can_break_the_promql_string_that_carries_it() -> None:
+    panel = {p["title"]: p for p in panels()}["Events by kind, in the selected time range"]
+    expr = panel["targets"][0]["expr"]
+    texts = re.findall(r'"meaning", "([^"]*)"', expr)
+    assert len(texts) >= len(EVENT_KINDS) and all("\\" not in t and "\n" not in t for t in texts)
+    assert expr.count("(") == expr.count(")"), "balanced"
+
+
+def test_no_text_panel_shows_a_backslash_n_where_it_means_a_line_break() -> None:
+    """A doubled escape once put a literal backslash-n between the paragraphs of a note."""
+    for panel in DASHBOARD["panels"]:
+        content = (panel.get("options") or {}).get("content")
+        if content:
+            assert "\\n" not in content, f"{panel['title']} shows a backslash-n"
 
 
 def test_each_chart_has_one_axis_and_a_series_has_the_same_colour_everywhere() -> None:
