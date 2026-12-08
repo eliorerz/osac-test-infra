@@ -540,35 +540,105 @@ def test_the_monitoring_app_is_used_only_with_its_two_files(tmp_path):
     assert not any(path.exists() for path in drop_ins)
 
 
-def _write_env_files(tmp_path, app_files, env_before):
-    """Run the deploy workflow's own "Write .env files" script in a fake home."""
+def _deploy_steps():
     workflow = yaml.safe_load(
         (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "deploy-monitoring.yml").read_text())
-    (step,) = [s for s in workflow["jobs"]["deploy"]["steps"] if s.get("id") == "write_env"]
-    home = tmp_path / "home"
+    return workflow["jobs"]["deploy"]["steps"]
+
+
+def _deploy_step(step_id):
+    (step,) = [s for s in _deploy_steps() if s.get("id") == step_id]
+    return step
+
+
+def _deployed_host(tmp_path, app_id, key, github_accepts=True):
+    """A fake central machine after the update: the app files as given, whatever
+    the setup's own configure_monitoring_app made of them, and a .env that still
+    holds the personal token. GitHub is stood in for by the credential helper."""
+    home, fakes = tmp_path / "home", tmp_path / "bin"
     server = home / ".monitoring-server"
     (server / "secrets").mkdir(parents=True)
-    for name in app_files:
-        (server / "secrets" / name).write_text("x\n")
-    (server / ".env").write_text(env_before)
-    env = {name: "value" for name in step["env"]}
-    env.update(PATH=os.environ["PATH"], HOME=str(home))
-    result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
-    return result, (server / ".env").read_text()
+    fakes.mkdir()
+    if app_id is not None:
+        (server / "secrets" / "github-app-id").write_bytes(app_id)
+    if key == "rsa":
+        subprocess.run(["openssl", "genrsa", "-out", str(server / "secrets" / "github-app.pem"), "2048"],
+                       check=True, capture_output=True)
+    elif key is not None:
+        (server / "secrets" / "github-app.pem").write_text(key)
+    (server / ".env").write_text("PRIVATE_GITHUB_TOKEN=old\nMCP_SERVICE_TOKEN=keep\n")
+    for name in ("podman", "systemctl"):
+        (fakes / name).write_text(f'#!/usr/bin/env bash\necho "$*" >> {tmp_path}/{name}-calls\n')
+        (fakes / name).chmod(0o755)
+    env = {"PATH": f"{fakes}:{os.environ['PATH']}", "HOME": str(home)}
+
+    function = re.search(r"(?ms)^configure_monitoring_app\(\) \{.*?^\}", SCRIPT.read_text())
+    subprocess.run(
+        ["bash", "-c", "set -euo pipefail\ninfo() { :; }\n" + function.group(0) + "\nconfigure_monitoring_app\n"],
+        env={**env, "MONITORING_HOME": str(server), "QUADLET_DIR": str(home / ".config" / "containers" / "systemd")},
+        check=True, capture_output=True)
+
+    helper = tmp_path / "monitoring" / "scripts" / "github_credentials.py"
+    helper.parent.mkdir(parents=True)
+    helper.write_text(
+        "import os, sys\n"
+        "assert os.environ['MONITORING_APP_ID'] == '123', repr(os.environ['MONITORING_APP_ID'])\n"
+        "assert os.environ['MONITORING_APP_KEY_FILE'].endswith('/secrets/github-app.pem')\n"
+        + ("print('app-token')\n" if github_accepts else "sys.exit(1)\n"))
+    return env, server / ".env"
 
 
-def test_the_deploy_removes_the_personal_token_and_keeps_the_rest(tmp_path):
-    result, after = _write_env_files(
-        tmp_path, ["github-app-id", "github-app.pem"],
-        "PRIVATE_GITHUB_TOKEN=old\nMCP_SERVICE_TOKEN=keep\n")
-    assert result.returncode == 0, result.stderr
-    assert after == "MCP_SERVICE_TOKEN=keep\n"
+def _remove_the_token(tmp_path, env):
+    return subprocess.run(["bash", "-c", _deploy_step("drop_pat")["run"]], cwd=tmp_path, env=env,
+                          capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("app_files", [[], ["github-app-id"], ["github-app.pem"]])
-def test_the_deploy_keeps_the_personal_token_and_fails_without_the_app(tmp_path, app_files):
-    before = "PRIVATE_GITHUB_TOKEN=old\n"
-    result, after = _write_env_files(tmp_path, app_files, before)
+@pytest.mark.parametrize("app_id", [b"123\n", b"123\r\n"])
+def test_the_deploy_removes_the_personal_token_once_the_app_works(tmp_path, app_id):
+    env, dotenv = _deployed_host(tmp_path, app_id, "rsa")
+    result = _remove_the_token(tmp_path, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert dotenv.read_text() == "MCP_SERVICE_TOKEN=keep\n"
+    assert "app-token" not in result.stdout
+    # The update started the exporter with the token; it is restarted without it.
+    assert "--user restart workflow-exporter.service" in (tmp_path / "systemctl-calls").read_text()
+    # A later deploy has nothing to remove and restarts nothing.
+    (tmp_path / "systemctl-calls").unlink()
+    assert _remove_the_token(tmp_path, env).returncode == 0
+    assert not (tmp_path / "systemctl-calls").exists()
+
+
+@pytest.mark.parametrize(("app_id", "key", "github_accepts"), [
+    (None, None, True),
+    (b"123\n", None, True),
+    (None, "rsa", True),
+    (b"123\n", "not a key", True),
+    (b"Iv1.abc\n", "rsa", True),
+    (b"123\n", "rsa", False),
+], ids=["no-files", "no-key", "no-id", "invalid-key", "id-not-numeric", "github-refuses"])
+def test_the_deploy_keeps_the_personal_token_and_fails_without_a_working_app(
+    tmp_path, app_id, key, github_accepts
+):
+    env, dotenv = _deployed_host(tmp_path, app_id, key, github_accepts)
+    before = dotenv.read_text()
+    result = _remove_the_token(tmp_path, env)
     assert result.returncode != 0
     assert "::error::" in result.stdout
-    assert after == before
+    assert dotenv.read_text() == before
+
+
+def test_the_personal_token_is_removed_only_after_a_successful_update(tmp_path):
+    """A failed update (podman refusing the secret, say) must leave the token:
+    the removal is a later step that runs only when the earlier ones passed."""
+    ids = [s.get("id") for s in _deploy_steps()]
+    assert ids.index("drop_pat") == ids.index("update_central") + 1
+    assert "if" not in _deploy_step("drop_pat")
+
+    step = _deploy_step("write_env")
+    server = tmp_path / ".monitoring-server"
+    server.mkdir()
+    (server / ".env").write_text("PRIVATE_GITHUB_TOKEN=old\n")
+    env = {name: "value" for name in step["env"]}
+    env.update(PATH=os.environ["PATH"], HOME=str(tmp_path))
+    subprocess.run(["bash", "-c", step["run"]], env=env, check=True, capture_output=True)
+    assert (server / ".env").read_text() == "PRIVATE_GITHUB_TOKEN=old\n"

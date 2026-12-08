@@ -93,17 +93,9 @@ jobs:
 
           MONITORING_HOME="${HOME}/.monitoring-server"
           mkdir -p "${MONITORING_HOME}"
-          # The collectors read GitHub with the monitoring app. Check that it is
-          # there before removing the personal token an earlier deploy left.
-          app="${MONITORING_HOME}/secrets"
-          if [[ ! -s "${app}/github-app-id" || ! -s "${app}/github-app.pem" ]]; then
-            echo "::error::the monitoring GitHub app is not configured: ${app}/github-app-id and github-app.pem"
-            exit 1
-          fi
           # The units read this file even when it holds nothing.
           touch "${MONITORING_HOME}/.env"
           chmod 600 "${MONITORING_HOME}/.env"
-          sed -i '/^PRIVATE_GITHUB_TOKEN=/d' "${MONITORING_HOME}/.env"
           set_var "${MONITORING_HOME}/.env.grafana" GF_AUTH_GITHUB_CLIENT_ID "${GF_OAUTH_CLIENT_ID}"
           set_var "${MONITORING_HOME}/.env.grafana" GF_AUTH_GITHUB_CLIENT_SECRET "${GF_OAUTH_CLIENT_SECRET}"
           set_var "${MONITORING_HOME}/.env.grafana" GF_SERVER_ROOT_URL "${GF_ROOT_URL}"
@@ -117,6 +109,36 @@ jobs:
         env:
           SLACK_WEBHOOK_URL: ${{ steps.vault.outputs.SLACK_WEBHOOK_URL }}
         run: bash monitoring/scripts/monitoring-setup.sh --update-central
+
+      # The collectors read GitHub with the monitoring app. The personal token an
+      # earlier deploy left is removed only once the update above has succeeded,
+      # configured the app and GitHub has accepted it.
+      - name: Remove the personal token
+        id: drop_pat
+        run: |
+          set -euo pipefail
+          server="${HOME}/.monitoring-server"
+          quadlets="${HOME}/.config/containers/systemd"
+          kept="PRIVATE_GITHUB_TOKEN is kept"
+          # The setup writes these only for a numeric id and a usable RSA key.
+          for unit in workflow-exporter org-runner-exporter; do
+            if [[ ! -f "${quadlets}/${unit}.container.d/github-app.conf" ]]; then
+              echo "::error::the monitoring GitHub app is not configured (${server}/secrets); ${kept}"
+              exit 1
+            fi
+          done
+          if ! MONITORING_APP_ID="$(tr -d '[:space:]' < "${server}/secrets/github-app-id")" \
+              MONITORING_APP_KEY_FILE="${server}/secrets/github-app.pem" \
+              python3 monitoring/scripts/github_credentials.py > /dev/null; then
+            echo "::error::GitHub gave the monitoring app no token; ${kept}"
+            exit 1
+          fi
+          if grep -q '^PRIVATE_GITHUB_TOKEN=' "${server}/.env"; then
+            sed -i '/^PRIVATE_GITHUB_TOKEN=/d' "${server}/.env"
+            # The update started the exporter while the file still had it.
+            export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+            systemctl --user restart workflow-exporter.service
+          fi
 
       - name: Update remote agents
         id: update_agents

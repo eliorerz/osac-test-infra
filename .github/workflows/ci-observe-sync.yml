@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           secrets="${HOME}/.monitoring-server/secrets"
-          if ! token="$(MONITORING_APP_ID="$(cat "${secrets}/github-app-id")" \
+          if ! token="$(MONITORING_APP_ID="$(tr -d '[:space:]' < "${secrets}/github-app-id")" \
               MONITORING_APP_KEY_FILE="${secrets}/github-app.pem" \
               python3 monitoring/scripts/github_credentials.py)"; then
             echo "::error::no token from the monitoring GitHub app (key and id in ${secrets})"

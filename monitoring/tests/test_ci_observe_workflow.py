@@ -1165,7 +1165,7 @@ class TestSyncWorkflow:
         """The step's own script, with the credential helper stood in for."""
         secrets = tmp_path / "home" / ".monitoring-server" / "secrets"
         secrets.mkdir(parents=True)
-        (secrets / "github-app-id").write_text("123\n")
+        (secrets / "github-app-id").write_bytes(b"123\r\n")  # whitespace is stripped, as the setup does
         helper = tmp_path / "monitoring" / "scripts" / "github_credentials.py"
         helper.parent.mkdir(parents=True)
         helper.write_text(

@@ -434,10 +434,11 @@ page and reports no error. The app must be installed on `osac`,
 On the central machine, as the `monitoring` user, put the app id in
 `~/.monitoring-server/secrets/github-app-id` and its private key in
 `~/.monitoring-server/secrets/github-app.pem` (both mode 600). The next
-monitoring deploy gives the exporters the app through Quadlet drop-ins, and
-removes `PRIVATE_GITHUB_TOKEN` from `~/.monitoring-server/.env`.
-`ci-observe-sync.yml` takes its token from the same app. The CI deploy fails
-when either file is missing.
+monitoring deploy gives the exporters the app through Quadlet drop-ins.
+`ci-observe-sync.yml` takes its token from the same app. After a successful
+update, the CI deploy removes `PRIVATE_GITHUB_TOKEN` from
+`~/.monitoring-server/.env` once the app is configured and GitHub gives it a
+token; otherwise it fails and keeps the token.
 
 ### The ci-observe MCP server
 
