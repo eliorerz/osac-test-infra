@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+import yaml
 
 MONITORING = Path(__file__).resolve().parents[1]
 SCRIPT = MONITORING / "scripts" / "monitoring-setup.sh"
@@ -537,3 +538,37 @@ def test_the_monitoring_app_is_used_only_with_its_two_files(tmp_path):
     (secrets / "github-app.pem").write_text("not a key")
     assert "not configured" in run()
     assert not any(path.exists() for path in drop_ins)
+
+
+def _write_env_files(tmp_path, app_files, env_before):
+    """Run the deploy workflow's own "Write .env files" script in a fake home."""
+    workflow = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "deploy-monitoring.yml").read_text())
+    (step,) = [s for s in workflow["jobs"]["deploy"]["steps"] if s.get("id") == "write_env"]
+    home = tmp_path / "home"
+    server = home / ".monitoring-server"
+    (server / "secrets").mkdir(parents=True)
+    for name in app_files:
+        (server / "secrets" / name).write_text("x\n")
+    (server / ".env").write_text(env_before)
+    env = {name: "value" for name in step["env"]}
+    env.update(PATH=os.environ["PATH"], HOME=str(home))
+    result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+    return result, (server / ".env").read_text()
+
+
+def test_the_deploy_removes_the_personal_token_and_keeps_the_rest(tmp_path):
+    result, after = _write_env_files(
+        tmp_path, ["github-app-id", "github-app.pem"],
+        "PRIVATE_GITHUB_TOKEN=old\nMCP_SERVICE_TOKEN=keep\n")
+    assert result.returncode == 0, result.stderr
+    assert after == "MCP_SERVICE_TOKEN=keep\n"
+
+
+@pytest.mark.parametrize("app_files", [[], ["github-app-id"], ["github-app.pem"]])
+def test_the_deploy_keeps_the_personal_token_and_fails_without_the_app(tmp_path, app_files):
+    before = "PRIVATE_GITHUB_TOKEN=old\n"
+    result, after = _write_env_files(tmp_path, app_files, before)
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
+    assert after == before

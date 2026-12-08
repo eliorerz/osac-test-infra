@@ -63,7 +63,6 @@ jobs:
           secretId: ${{ steps.approle.outputs.secret-id }}
           exportEnv: false
           secrets: |
-            secret/data/osac/monitoring/github-token token | PRIVATE_GITHUB_TOKEN ;
             secret/data/osac/monitoring/slack-webhook-url url | SLACK_WEBHOOK_URL ;
             secret/data/osac/monitoring/grafana-oauth client_id | GF_OAUTH_CLIENT_ID ;
             secret/data/osac/monitoring/grafana-oauth client_secret | GF_OAUTH_CLIENT_SECRET ;
@@ -73,7 +72,6 @@ jobs:
       - name: Write .env files
         id: write_env
         env:
-          PRIVATE_GITHUB_TOKEN: ${{ steps.vault.outputs.PRIVATE_GITHUB_TOKEN }}
           GF_OAUTH_CLIENT_ID: ${{ steps.vault.outputs.GF_OAUTH_CLIENT_ID }}
           GF_OAUTH_CLIENT_SECRET: ${{ steps.vault.outputs.GF_OAUTH_CLIENT_SECRET }}
           GF_ROOT_URL: ${{ steps.vault.outputs.GF_ROOT_URL }}
@@ -95,7 +93,17 @@ jobs:
 
           MONITORING_HOME="${HOME}/.monitoring-server"
           mkdir -p "${MONITORING_HOME}"
-          set_var "${MONITORING_HOME}/.env" PRIVATE_GITHUB_TOKEN "${PRIVATE_GITHUB_TOKEN}"
+          # The collectors read GitHub with the monitoring app. Check that it is
+          # there before removing the personal token an earlier deploy left.
+          app="${MONITORING_HOME}/secrets"
+          if [[ ! -s "${app}/github-app-id" || ! -s "${app}/github-app.pem" ]]; then
+            echo "::error::the monitoring GitHub app is not configured: ${app}/github-app-id and github-app.pem"
+            exit 1
+          fi
+          # The units read this file even when it holds nothing.
+          touch "${MONITORING_HOME}/.env"
+          chmod 600 "${MONITORING_HOME}/.env"
+          sed -i '/^PRIVATE_GITHUB_TOKEN=/d' "${MONITORING_HOME}/.env"
           set_var "${MONITORING_HOME}/.env.grafana" GF_AUTH_GITHUB_CLIENT_ID "${GF_OAUTH_CLIENT_ID}"
           set_var "${MONITORING_HOME}/.env.grafana" GF_AUTH_GITHUB_CLIENT_SECRET "${GF_OAUTH_CLIENT_SECRET}"
           set_var "${MONITORING_HOME}/.env.grafana" GF_SERVER_ROOT_URL "${GF_ROOT_URL}"
