@@ -4,7 +4,7 @@
 # about five minutes). See osac .github/CI.md, "Quarantining a flaky test".
 #
 # Add an entry in a pull request here; remove it when the owning team has fixed the test. Every entry names a ticket and the
-# team that fixes it: the test stays quarantined until they do. A pull request that only changes this file runs no E2E suite.
+# working group team that fixes it: the test stays quarantined until they do. A pull request that only changes this file runs no E2E suite.
 #
 #   suite   which tests run it:
 #             go-unit:<dir>                      a Go unit suite of osac .github/ci-tests.yml, e.g. go-unit:fulfillment-service
@@ -17,7 +17,8 @@
 #           pytest: the node id, e.g. "tests/e2e/vmaas/sanity/test_x.py::test_y[param]".
 #           `*` matches any text. A name that no longer matches (the test was renamed) stops being quarantined.
 #   ticket  OSAC-1234, required.
-#   owner   the team that fixes it, required.
+#   owner   the working group team that fixes it, by its team name (wg-vmaas, wg-core, wg-metering; the list is OWNERS in
+#           .github/scripts/quarantine_list_test.py), required. A pull request here with another name fails its test.
 #   since   YYYY-MM-DD, required; the job summary shows the age.
 #   reason  optional, one line.
 #
@@ -37,12 +38,12 @@ tests:
   - suite: it-fulfillment-service
     test: "Billing delivery regressions rejects Create after provider-only deactivation without rediscovery and recovers after reactivation"
     ticket: OSAC-8705
-    owner: Metering
+    owner: wg-metering
     since: 2026-12-17
     reason: Intermittent billing integration failure after a gRPC server rollout (osac#3241).
 #  - suite: it-fulfillment-service
 #    test: "Clusters create rejects a duplicate name"
 #    ticket: OSAC-1234
-#    owner: team-fulfillment
+#    owner: wg-core
 #    since: 2026-12-17
 #    reason: port already in use on kind, fails about one run in five
