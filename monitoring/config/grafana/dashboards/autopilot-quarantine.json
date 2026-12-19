@@ -903,7 +903,7 @@
       "id": 9,
       "type": "table",
       "title": "Quarantined tests",
-      "description": "Each test on the list: its working group, the suite that runs it, the ticket, the owner as written in the list and how many days it has been quarantined: the whole row is green, orange from 21 days and red from 30. The ticket opens in Jira. The test name is in quarantine/quarantine.yml of osac-test-infra; the id tells two entries of one suite and ticket apart.",
+      "description": "Each test on the list: its working group, the suite that runs it, the ticket, the owner as written in the list and how many days it has been quarantined: the whole row is green, yellow once it has been quarantined more than 2 days and red once it is more than 5 days. The ticket opens in Jira. The test name is in quarantine/quarantine.yml of osac-test-infra; the id tells two entries of one suite and ticket apart.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -970,12 +970,12 @@
                       "value": null
                     },
                     {
-                      "color": "orange",
-                      "value": 21
+                      "color": "yellow",
+                      "value": 3
                     },
                     {
                       "color": "red",
-                      "value": 30
+                      "value": 6
                     }
                   ]
                 }

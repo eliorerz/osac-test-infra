@@ -121,10 +121,13 @@ def test_a_ticket_opens_in_jira_and_a_row_is_coloured_by_how_long_it_has_been_qu
     age = overrides["Days quarantined"]
     assert age["custom.cellOptions"] == {"type": "color-background", "mode": "basic", "applyToRow": True}
     steps = age["thresholds"]["steps"]
-    assert [(s["color"], s["value"]) for s in steps] == [("green", None), ("orange", 21), ("red", 30)], "traffic lights"
+    assert [(s["color"], s["value"]) for s in steps] == [("green", None), ("yellow", 3), ("red", 6)], (
+        "yellow once it is more than 2 days old, red once it is more than 5 (an age is whole days)"
+    )
+    assert "more than 2 days" in table["description"] and "more than 5 days" in table["description"]
 
 
-def test_every_age_on_the_page_uses_the_same_traffic_colours() -> None:
+def test_the_other_ages_on_the_page_keep_their_own_longer_thresholds() -> None:
     for title in ("Oldest entry",):
         steps = panels()[title]["fieldConfig"]["defaults"]["thresholds"]["steps"]
         assert [(s["color"], s["value"]) for s in steps] == [("green", None), ("orange", 21), ("red", 30)], title
@@ -132,7 +135,7 @@ def test_every_age_on_the_page_uses_the_same_traffic_colours() -> None:
     oldest = next(o for o in table["fieldConfig"]["overrides"] if o["matcher"]["options"] == "Oldest (days)")
     steps = next(p["value"] for p in oldest["properties"] if p["id"] == "thresholds")["steps"]
     assert [(s["color"], s["value"]) for s in steps] == [("green", None), ("orange", 21), ("red", 30)]
-    assert "yellow" not in json.dumps(DASHBOARD)
+    assert json.dumps(DASHBOARD).count('"yellow"') == 1, "yellow is the matrix's alone"
 
 
 def test_each_group_has_a_chart_of_its_own_in_one_colour_and_a_taller_axis_only_when_it_needs_one() -> None:
