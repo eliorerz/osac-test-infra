@@ -1,0 +1,267 @@
+"""The quarantine trends: each quarantined test with its pass rate, and when it can leave the list.
+
+What these pin: a pass rate that is only the passes (an older reader dropped the failures of a quarantined E2E test) is
+never shown, the verdict is the stated rule and nothing else, an entry of a suite ci-observe does not store is "not
+tracked" and not "no data", and a list that cannot be read is a note in a 200.
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+NOW = datetime(2026, 12, 19, 12, 0, 0, tzinfo=UTC)
+VMAAS = "tests/e2e/vmaas/sanity/test_name_uniqueness.py::TestNames::test_duplicate"
+VMAAS_KEY = "tests.e2e.vmaas.sanity.test_name_uniqueness::TestNames::test_duplicate"
+GINKGO = "Billing delivery regressions rejects Create after deactivation"
+
+LIST = f"""
+version: 1
+tests:
+  - suite: e2e
+    test: "{VMAAS}"
+    ticket: OSAC-8180
+    owner: wg-vmaas
+    since: 2026-12-01
+  - suite: it-fulfillment-service
+    test: "{GINKGO}"
+    ticket: OSAC-8705
+    owner: wg-metering
+    since: 2026-12-10
+  - suite: go-unit:fulfillment-service
+    test: "TestSomething"
+    ticket: OSAC-9000
+    owner: wg-core
+    since: 2026-12-15
+"""
+
+
+def iso(days_ago: float) -> str:
+    return (NOW - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Store:
+    """A trends.db with the runs a test of these tests needs."""
+
+    def __init__(self, trends, path):
+        self.path = str(path)
+        self.conn = trends.open_trends_db(self.path)
+        self.run = 1000
+
+    def add(self, *, key="", test_id="", suite_key="vmaas", days_ago=1.0, passed=True, trigger="pr", version=5):
+        self.run += 1
+        self.conn.execute(
+            "INSERT INTO test_runs (day, repo, workflow, suite, test_id, source_sha, run_id, created_at, duration_s,"
+            " passed, suite_key, test_key, trigger, pr, message) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (iso(days_ago)[:10], "osac", "E2E", "s", test_id or key, "a" * 40, self.run, iso(days_ago), 1.0,
+             1 if passed else 0, suite_key, key, trigger, "", ""),
+        )
+        self.conn.execute(
+            "INSERT OR REPLACE INTO run_fetches (run_id, day, state, reason, version, checked_at, finished_at)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (self.run, iso(days_ago)[:10], "parsed", "", version, iso(days_ago), iso(days_ago)),
+        )
+        self.conn.commit()
+
+
+@pytest.fixture
+def store(trends, quarantine, tmp_path):
+    quarantine.reset_caches()
+    yield Store(trends, tmp_path / "trends.db")
+    quarantine.reset_caches()
+
+
+def document(quarantine, store, text=LIST, **params):
+    quarantine.reset_caches()
+    return quarantine.quarantine_document(
+        store.path, {k: [str(v)] for k, v in params.items()}, now=NOW, fetch=lambda _url: text
+    )
+
+
+def entry_of(doc, suite):
+    return next(e for e in doc["entries"] if e["suite"] == suite)
+
+
+# --- the list -----------------------------------------------------------------------------------------------------------
+
+
+def test_the_entries_of_the_list_are_read_with_their_dates(quarantine) -> None:
+    entries, notes = quarantine.parse_entries(LIST)
+    assert notes == [] and [e["suite"] for e in entries] == ["e2e", "it-fulfillment-service", "go-unit:fulfillment-service"]
+    assert entries[0]["ticket"] == "OSAC-8180" and entries[0]["since"].isoformat() == "2026-12-01"
+
+
+@pytest.mark.parametrize(
+    ("text", "note"),
+    [
+        ("tests: [oops", "not valid YAML"),
+        ("version: 1\ntests: 5\n", "no `tests` list"),
+        ("- a\n- b\n", "no `tests` list"),
+    ],
+)
+def test_a_list_that_cannot_be_read_gives_no_entries_and_a_note(quarantine, text: str, note: str) -> None:
+    entries, notes = quarantine.parse_entries(text)
+    assert entries == [] and any(note in n for n in notes)
+
+
+def test_an_entry_without_a_suite_or_a_test_is_skipped_with_a_note(quarantine) -> None:
+    entries, notes = quarantine.parse_entries("version: 1\ntests:\n  - {suite: e2e}\n  - 3\n  - {suite: e2e, test: t}\n")
+    assert [e["test"] for e in entries] == ["t"] and len(notes) == 2
+
+
+def test_only_a_github_address_is_fetched(quarantine) -> None:
+    with pytest.raises(ValueError, match="GitHub"):
+        quarantine.fetch_list("https://example.com/quarantine.yml")
+    with pytest.raises(ValueError, match="GitHub"):
+        quarantine.fetch_list("file:///etc/passwd")
+
+
+# --- the verdict --------------------------------------------------------------------------------------------------------
+
+
+def test_a_test_that_never_failed_in_enough_runs_can_leave_the_list(quarantine, store) -> None:
+    for index in range(25):
+        store.add(key=VMAAS_KEY, days_ago=0.3 + index * 0.4)
+    row = entry_of(document(quarantine, store), "e2e")
+    assert (row["verdict"], row["runs_14d"], row["failures_14d"], row["pass_rate_14d"]) == ("ready", 25, 0, 100.0)
+    assert "can leave the list" in row["verdict_text"] and row["runs_not_counted"] == 0
+    assert row["name"] == "test_name_uniqueness::TestNames::test_duplicate" and row["age_days"] == 18
+
+
+def test_one_failure_in_the_quiet_window_keeps_it_on_the_list(quarantine, store) -> None:
+    for index in range(30):
+        store.add(key=VMAAS_KEY, days_ago=0.2 + index * 0.4, passed=index != 3)
+    row = entry_of(document(quarantine, store), "e2e")
+    assert row["verdict"] == "failing" and row["failures_14d"] == 1 and row["pass_rate_14d"] < 100
+    assert row["last_failure"] == iso(0.2 + 3 * 0.4) and row["runs_since_failure"] == 3
+
+
+def test_an_old_failure_outside_the_quiet_window_does_not_block_it(quarantine, store) -> None:
+    store.add(key=VMAAS_KEY, days_ago=20, passed=False)
+    for index in range(22):
+        store.add(key=VMAAS_KEY, days_ago=0.2 + index * 0.5)
+    row = entry_of(document(quarantine, store), "e2e")
+    assert row["verdict"] == "ready" and row["failures_30d"] == 1 and row["failures_14d"] == 0
+    assert row["pass_rate_30d"] < 100 and row["runs_since_failure"] == 22
+
+
+def test_too_few_runs_is_not_enough_to_say_anything(quarantine, store) -> None:
+    for index in range(5):
+        store.add(key=VMAAS_KEY, days_ago=0.5 + index)
+    row = entry_of(document(quarantine, store), "e2e")
+    assert row["verdict"] == "few_runs" and "Only 5 runs" in row["verdict_text"] and "20 needed" in row["verdict_text"]
+    assert entry_of(document(quarantine, store, min_runs=5), "e2e")["verdict"] == "ready", "the rule is a parameter"
+    assert entry_of(document(quarantine, store, min_runs=5, quiet_days=2), "e2e")["verdict"] == "few_runs"
+
+
+def test_a_test_with_no_run_at_all_is_no_data(quarantine, store) -> None:
+    row = entry_of(document(quarantine, store), "e2e")
+    assert row["verdict"] == "no_data" and row["runs_30d"] == 0 and row["pass_rate_30d"] is None and row["last_pass"] == ""
+
+
+# --- what is counted ----------------------------------------------------------------------------------------------------
+
+
+def test_the_runs_an_older_reader_stored_are_not_counted_for_an_e2e_test_and_are_said(quarantine, store) -> None:
+    """Version 4 dropped the failures of a quarantined E2E test, so its runs hold only passes: counted, they would
+    make the test look 100% green."""
+    for index in range(25):
+        store.add(key=VMAAS_KEY, days_ago=3 + index * 0.4, version=4)
+    store.add(key=VMAAS_KEY, days_ago=0.5, version=5)
+    row = entry_of(document(quarantine, store), "e2e")
+    assert row["runs_30d"] == 1 and row["runs_not_counted"] == 25
+    assert row["verdict"] == "few_runs", "25 old passes are not evidence"
+
+
+def test_a_ginkgo_spec_counts_every_run_whatever_the_reader_and_matches_the_names_of_the_gate(quarantine, store) -> None:
+    name = f"[It] {GINKGO} [area:billing, slow]"
+    for index in range(22):
+        store.add(test_id=f"Fulfillment Suite::{name}", suite_key="it-fulfillment", days_ago=0.3 + index * 0.5, version=3)
+    store.add(test_id=f"Fulfillment Suite::{name}", suite_key="it-fulfillment", days_ago=0.1, passed=False)
+    store.add(test_id=f"Operator Suite::[It] {GINKGO}", suite_key="it-operator", days_ago=0.1, passed=False)
+    # a spec of this suite whose text only contains the entry's text is another test
+    store.add(test_id=f"Fulfillment Suite::[It] {GINKGO} again and again", suite_key="it-fulfillment", days_ago=0.1, passed=False)
+    row = entry_of(document(quarantine, store), "it-fulfillment-service")
+    assert (row["runs_14d"], row["failures_14d"], row["runs_not_counted"]) == (23, 1, 0)
+    assert row["verdict"] == "failing", "a spec of another suite with the same text is not this entry"
+
+
+def test_a_wildcard_entry_matches_by_the_gates_rule(quarantine, store) -> None:
+    text = 'version: 1\ntests:\n  - {suite: e2e, test: "tests/e2e/vmaas/sanity/test_name_uniqueness.py::*", ticket: OSAC-1, owner: wg-vmaas, since: 2026-12-01}\n'
+    store.add(key=VMAAS_KEY, days_ago=1)
+    store.add(key="tests.e2e.vmaas.sanity.test_name_uniqueness::TestNames::test_other[param]", days_ago=1, passed=False)
+    store.add(key="tests.e2e.vmaas.sanity.test_other::T::test_x", days_ago=1)
+    row = entry_of(document(quarantine, store, text), "e2e")
+    assert (row["runs_30d"], row["failures_30d"]) == (2, 1)
+    assert quarantine.node_id("tests.e2e.a.test_x::T::test_y[p]") == "tests/e2e/a/test_x.py::T::test_y[p]"
+
+
+def test_a_go_unit_entry_is_not_tracked_and_not_no_data(quarantine, store) -> None:
+    row = entry_of(document(quarantine, store), "go-unit:fulfillment-service")
+    assert row["verdict"] == "untracked" and "not stored" in row["verdict_text"] and row["runs_30d"] is None
+
+
+def test_the_runs_on_main_are_counted_apart(quarantine, store) -> None:
+    store.add(key=VMAAS_KEY, trigger="scheduled", days_ago=1)
+    store.add(key=VMAAS_KEY, trigger="merge_queue", days_ago=2, passed=False)
+    store.add(key=VMAAS_KEY, trigger="pr", days_ago=3)
+    store.add(key=VMAAS_KEY, trigger="flake", days_ago=4)
+    row = entry_of(document(quarantine, store), "e2e")
+    assert (row["runs_30d"], row["main_runs_30d"], row["main_failures_30d"]) == (4, 2, 1)
+
+
+def test_the_summary_counts_the_verdicts(quarantine, store) -> None:
+    summary = document(quarantine, store)["summary"][0]
+    assert summary == {"tests": 3, "ready": 0, "failing": 0, "few_runs": 0, "no_data": 2, "untracked": 1}
+
+
+def test_the_reader_version_the_page_waits_for_is_the_one_that_stores_the_failures(quarantine, trends) -> None:
+    assert quarantine.E2E_READER_VERSION == trends.PARSED_CURRENT_FROM
+
+
+# --- degrading ----------------------------------------------------------------------------------------------------------
+
+
+def test_an_unreadable_list_is_a_note_and_no_rows(quarantine, store) -> None:
+    quarantine.reset_caches()
+
+    def refused(_url):
+        raise OSError("refused")
+
+    doc = quarantine.quarantine_document(store.path, {}, now=NOW, fetch=refused)
+    assert doc["entries"] == [] and any("could not be read" in n for n in doc["notes"])
+
+
+def test_the_last_good_list_is_kept_when_a_later_read_fails(quarantine, store, monkeypatch) -> None:
+    document(quarantine, store)
+    monkeypatch.setattr(quarantine, "LIST_TTL_SECONDS", 0.0)
+
+    def refused(_url):
+        raise OSError("refused")
+
+    doc = quarantine.quarantine_document(store.path, {"min_runs": ["19"]}, now=NOW, fetch=refused)
+    assert len(doc["entries"]) == 3 and any("last list that was read" in n for n in doc["notes"])
+
+
+def test_a_missing_store_still_lists_the_entries_with_a_note(quarantine, tmp_path) -> None:
+    quarantine.reset_caches()
+    doc = quarantine.quarantine_document(str(tmp_path / "none.db"), {}, now=NOW, fetch=lambda _u: LIST)
+    assert len(doc["entries"]) == 3 and any("no per-test rollup" in n for n in doc["notes"])
+
+
+def test_the_parameters_are_bounded(quarantine, store) -> None:
+    assert document(quarantine, store, min_runs=0, quiet_days=99)["criteria"]["min_runs"] == 1
+    assert document(quarantine, store, min_runs="x", quiet_days=99)["criteria"] == {
+        "min_runs": 20, "quiet_days": 30, "rule": "ready: at least 20 runs in the last 30 days and none of them failed",
+    }
+
+
+def test_the_exporter_serves_it_from_its_own_trends_file(quarantine, exporter, store, monkeypatch) -> None:
+    quarantine.reset_caches()
+    quarantine.LIST_CACHE._text, quarantine.LIST_CACHE._at = LIST, time.time()
+    monkeypatch.setattr(exporter, "CIOBS_TRENDS_FILE", "trends.db", raising=False)
+    doc = exporter.get_ci_observe_quarantine_json({})
+    assert [e["suite"] for e in doc["entries"]] == ["e2e", "it-fulfillment-service", "go-unit:fulfillment-service"]
+    quarantine.reset_caches()

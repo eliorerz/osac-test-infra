@@ -139,15 +139,19 @@ KEEP_DAYS = int(os.getenv("CI_OBSERVE_KEEP_DAYS", "90"))
 # is read again (while its artifact exists) only when the change can alter
 # its stored answer: bump PARSER_VERSION with every reader change, and
 # raise the threshold below that names the answers the change affects.
-PARSER_VERSION = 4
-# The oldest reader whose parsed rows are current. Version 4 (2026-12-13)
+PARSER_VERSION = 5
+# The oldest reader whose parsed rows are current. Version 5 (2026-12-19)
+# counts a quarantined E2E test that failed (JUnit has it as a skipped
+# pytest.xfail, which every older reader dropped) as a failed run of that test,
+# so the pass rate of a quarantined test is no longer 100% by omission: every
+# parsed run is read again while its artifact exists. Version 4 (2026-12-13)
 # ingests the CI workflow's suffixed integration bundles (the fulfillment
 # group shards and BMF attempts, invisible to version 3's exact-name
 # lookup), so a parsed run can gain rows: every parsed run is read again
 # while its artifact exists. Version 2 (2026-11-07) added the per-run fields
 # (suite, trigger, pull request, failure message, test key); version 3
 # (2026-11-22) only changed where an artifact is looked for.
-PARSED_CURRENT_FROM = 4
+PARSED_CURRENT_FROM = 5
 # The oldest reader whose "no readable artifact" answers are current.
 # Version 3 (2026-11-22) looks in both places an artifact can be, so a run
 # an older reader did not find may be found now; version 4 also finds the
@@ -507,6 +511,18 @@ def failure_message(case):
     return first[:MESSAGE_MAX_CHARS]
 
 
+# The reason the osac quarantine gives an expected failure: "quarantined OSAC-1234 (owner)".
+QUARANTINE_XFAIL_PREFIX = "quarantined "
+
+
+def is_quarantined_xfail(skipped):
+    """Whether a <skipped> element is the failure of a quarantined test (see parse_junit_outcomes)."""
+    return (
+        skipped.get("type") == "pytest.xfail"
+        and (skipped.get("message") or "").startswith(QUARANTINE_XFAIL_PREFIX)
+    )
+
+
 def parse_junit_outcomes(files):
     """One row per test that ran, from a run's JUnit XML files.
 
@@ -520,7 +536,14 @@ def parse_junit_outcomes(files):
     A testcase holding <failure> or <error> failed; every other testcase
     passed. A <skipped> testcase is left out of both counts: "was not run"
     is neither a pass nor a failure, and counting it as a pass would hide a
-    test that never ran. A test that appears twice in one suite's files (an
+    test that never ran. One skipped testcase did run: a quarantined E2E test
+    is run as an expected failure (osac tests/e2e/core/quarantine.py), and
+    pytest writes its failure as <skipped type="pytest.xfail" message=
+    "quarantined OSAC-1234 (wg-team)"> while its pass is an ordinary pass.
+    Dropping the xfail would leave only the passes, so a quarantined test
+    would look 100% green exactly when someone asks whether it can leave the
+    list: it is a failed run, with the message "expected failure: quarantined
+    ...". Another xfail (not this marker) stays a skipped test. A test that appears twice in one suite's files (an
     artifact listed the same file twice) counts once, and the failure wins
     over the pass. The same test in two suites' artifacts of one run (a
     reference test the VMaaS and BMaaS suites both run) is two rows.
@@ -551,12 +574,17 @@ def parse_junit_outcomes(files):
                 test_name = case.get("name") or ""
                 if not test_name:
                     continue
-                if case.find("skipped") is not None:
+                skipped = case.find("skipped")
+                xfailed = skipped is not None and is_quarantined_xfail(skipped)
+                if skipped is not None and not xfailed:
                     continue
-                failed = case.find("failure") is not None or case.find("error") is not None
+                failed = xfailed or case.find("failure") is not None or case.find("error") is not None
                 test_id = f"{case.get('classname') or ''}::{test_name}"
                 duration = CIObserveRunEvidence._junit_time(case)
-                message = failure_message(case) if failed else ""
+                if xfailed:
+                    message = f"expected failure: {(skipped.get('message') or '').strip()}"[:MESSAGE_MAX_CHARS]
+                else:
+                    message = failure_message(case) if failed else ""
                 key = (suite_key, suite_name, test_id)
                 row = merged.get(key)
                 if row is None:

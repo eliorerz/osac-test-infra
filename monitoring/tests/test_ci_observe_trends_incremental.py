@@ -217,7 +217,7 @@ class TestReadDecision:
         pull-request run until the reader learned the second place). Past
         artifact retention it stays skipped: re-reading cannot change the
         answer."""
-        older = self.fetch("no_data", version=trends.PARSER_VERSION - 1, checked=NOW - timedelta(hours=2),
+        older = self.fetch("no_data", version=trends.NO_DATA_CURRENT_FROM - 1, checked=NOW - timedelta(hours=2),
                            finished=NOW - timedelta(hours=6))
         assert trends.read_decision(self.run, older, False, NOW) == "fetch"
         old_run = {**self.run, "created_at": iso(NOW - timedelta(days=40))}

@@ -6563,6 +6563,15 @@ class WorkflowExporter:
             os.path.join(CACHE_DIR, self.CIOBS_TRENDS_FILE), DB_FILE, params
         )
 
+    def get_ci_observe_quarantine_json(self, params):
+        """The /api/ci-observe/quarantine document: each quarantined test with its recent pass rate and whether it
+        can leave the list. The query lives in ci_observe_quarantine.py."""
+        import ci_observe_quarantine
+
+        return ci_observe_quarantine.quarantine_document(
+            os.path.join(CACHE_DIR, self.CIOBS_TRENDS_FILE), params
+        )
+
     def get_ci_observe_jobs_json(self, params):
         """The /api/ci-observe/jobs document: job names matching a query."""
         import ci_observe_history
@@ -7628,6 +7637,19 @@ class ExporterHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/ci-observe/history":
             params = parse_qs(parsed.query, keep_blank_values=True)
             data = self.exporter.get_ci_observe_history_json(params)
+            payload = json.dumps(data, default=str)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(payload.encode())
+
+        # GET /api/ci-observe/quarantine?min_runs=<n>&quiet_days=<n>
+        # Each entry of the quarantine list with its stored runs: pass rate over 7, 14 and 30 days, the last
+        # failure and a verdict (ready to leave the list, failing, too few runs, no data, not tracked).
+        elif parsed.path == "/api/ci-observe/quarantine":
+            params = parse_qs(parsed.query, keep_blank_values=True)
+            data = self.exporter.get_ci_observe_quarantine_json(params)
             payload = json.dumps(data, default=str)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
