@@ -1259,6 +1259,46 @@ jobs:
           done
 
           SET_ARGS=()
+
+          # --- Re-assert the resolved chart's own stamped image refs ---
+          # values/vmaas-ci/instance.yaml (passed as -f by install-osac for
+          # every PROFILE=vmaas-ci run) hardcodes ghcr.io/*:latest
+          # placeholders for these same components, for the git-based
+          # install path where no real image has been built/stamped yet.
+          # Applied on top of a real staged chart install, that -f file
+          # would silently replace every one of these with the wrong
+          # image -- Helm's own precedence always gives --set-string the
+          # last word over any -f file regardless of flag order, so
+          # reasserting them here (reading what the chart itself already
+          # resolved them to, via Pull resolved chart and read its stamped
+          # image refs) is what actually makes this install exercise the
+          # real staged images rather than silently falling back to GHCR
+          # latest. Reject stamped-image overrides in OCI mode already
+          # guarantees image-overrides can't collide with these keys.
+          # STAMPED_OVERRIDES is empty in dev-build mode (chart-oci-tag set):
+          # the Pull resolved chart.../Extract OSAC CLI... steps that would
+          # populate it don't run there, since nothing in a dev build is
+          # stamped -- see those steps' own comments on why.
+          #
+          # Added BEFORE the component-specific overrides below on purpose:
+          # a chart-oci-repo run can still name specific components to build
+          # fresh via the components input (e.g. to test one component
+          # against an otherwise-published baseline). When that happens,
+          # MERGED_OVERRIDES carries the more specific, intentional pin for
+          # that component -- including the resolved-commit AAP project
+          # override a locally-built aap.bootstrap.image gets below, which
+          # must survive ephemeral refs a plain branch name wouldn't. Since
+          # Helm's --set-string takes the last value for a repeated key,
+          # STAMPED_OVERRIDES has to be applied first so MERGED_OVERRIDES
+          # wins on any key both happen to set.
+          if [[ -n "${CHART_OCI_REPO}" ]] && [[ -n "${STAMPED_OVERRIDES}" ]]; then
+            for key in $(echo "${STAMPED_OVERRIDES}" | jq -r 'keys[]'); do
+              value=$(echo "${STAMPED_OVERRIDES}" | jq -r --arg k "${key}" '.[$k]')
+              SET_ARGS+=("--set-string" "${key}=${value}")
+              echo "  --set-string ${key}=${value} (resolved chart's own stamped value)"
+            done
+          fi
+
           if [[ -n "${MERGED_OVERRIDES}" ]] && [[ "${MERGED_OVERRIDES}" != "{}" ]]; then
             for key in $(echo "${MERGED_OVERRIDES}" | jq -r 'keys[]'); do
               value=$(echo "${MERGED_OVERRIDES}" | jq -r --arg k "${key}" '.[$k]')
@@ -1281,33 +1321,6 @@ jobs:
               yq -i '(.dependencies[] | select(.repository | test("^file://"))).version = "0.0.0"' charts/osac/Chart.yaml
               helm dependency update charts/osac/
             fi
-          fi
-
-          # --- Re-assert the resolved chart's own stamped image refs ---
-          # values/vmaas-ci/instance.yaml (passed as -f by install-osac for
-          # every PROFILE=vmaas-ci run) hardcodes ghcr.io/*:latest
-          # placeholders for these same components, for the git-based
-          # install path where no real image has been built/stamped yet.
-          # Applied on top of a real staged chart install, that -f file
-          # would silently replace every one of these with the wrong
-          # image -- Helm's own precedence always gives --set-string the
-          # last word over any -f file regardless of flag order, so
-          # reasserting them here (reading what the chart itself already
-          # resolved them to, via Pull resolved chart and read its stamped
-          # image refs) is what actually makes this install exercise the
-          # real staged images rather than silently falling back to GHCR
-          # latest. Reject stamped-image overrides in OCI mode already
-          # guarantees image-overrides can't collide with these keys.
-          # STAMPED_OVERRIDES is empty in dev-build mode (chart-oci-tag set):
-          # the Pull resolved chart.../Extract OSAC CLI... steps that would
-          # populate it don't run there, since nothing in a dev build is
-          # stamped -- see those steps' own comments on why.
-          if [[ -n "${CHART_OCI_REPO}" ]] && [[ -n "${STAMPED_OVERRIDES}" ]]; then
-            for key in $(echo "${STAMPED_OVERRIDES}" | jq -r 'keys[]'); do
-              value=$(echo "${STAMPED_OVERRIDES}" | jq -r --arg k "${key}" '.[$k]')
-              SET_ARGS+=("--set-string" "${key}=${value}")
-              echo "  --set-string ${key}=${value} (resolved chart's own stamped value)"
-            done
           fi
 
           # Deploy OSAC via Helm (includes publish-templates and create-hub hooks).
