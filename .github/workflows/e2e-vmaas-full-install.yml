@@ -805,6 +805,8 @@ jobs:
         env:
           CHART_OCI_REPO: ${{ inputs.chart-oci-repo }}
           CHART_VERSION: ${{ steps.chart-version.outputs.version }}
+          INSTALLER_REF: ${{ steps.line-refs.outputs.installer-ref || (inputs.installer-ref == 'auto' && 'main' || inputs.installer-ref) }}
+          INSTALLER_REPO: ${{ inputs.installer-repo }}
         run: |
           echo "::group::Pull resolved chart and read its stamped image refs"
           CHART_DIR="$RUNNER_TEMP/staged-chart"
@@ -854,6 +856,19 @@ jobs:
           add_override "aap.configAsCode.eeImage" "$(yq '.aap.configAsCode.eeImage' "${VALUES_FILE}")"
           add_override "metering.m360Adapter.image.repository" "${M360_REPO}"
           add_override "metering.m360Adapter.image.tag" "${M360_TAG}"
+
+          # The vmaas-ci/caas-ci/bmaas-ci/full-ci CI profiles hardcode AAP's
+          # config-as-code project to sync from main (see each profile's own
+          # instance.yaml) -- correct when installing main itself, wrong
+          # whenever chart-oci-repo resolves a different release line (e.g.
+          # release-0.5), since main and a release branch can define
+          # different AAP job templates/playbooks. The build-from-source
+          # path below already overrides this to the resolved commit; do
+          # the equivalent here using the installer ref/repo this run
+          # actually resolved, so AAP's project tracks the same source the
+          # installed chart was built from instead of always main.
+          add_override "aap.configAsCode.projectGitBranch" "${INSTALLER_REF}"
+          add_override "aap.configAsCode.projectGitUri" "https://github.com/${INSTALLER_REPO}"
           {
             echo "stamped-overrides<<EOF_STAMPED_OVERRIDES"
             echo "${STAMPED_OVERRIDES}"
