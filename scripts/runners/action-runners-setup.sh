@@ -49,7 +49,11 @@ if [ "$(id -u)" -eq 0 ]; then
         exit 1
     fi
     RUNNER_HOME="$(getent passwd "$RUN_AS_USER" | cut -d: -f6)"
-    AS_RUNNER=(runuser -u "$RUN_AS_USER" --)  # config.sh refuses to run as root
+    # config.sh refuses to run as root. It records its PATH in .path, which becomes the PATH of every job, so give
+    # it the runner user's login PATH (with ~/.local/bin, where "pip install --user" tools such as sushy-emulator
+    # live) rather than root's.
+    RUNNER_LOGIN_PATH="$(runuser -l "$RUN_AS_USER" -c 'echo $PATH')"
+    AS_RUNNER=(runuser -u "$RUN_AS_USER" -- env "PATH=$RUNNER_LOGIN_PATH")
     SVC_SUDO=()                               # already root
 else
     RUN_AS_USER="$(whoami)"
