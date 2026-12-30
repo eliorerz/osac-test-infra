@@ -212,6 +212,9 @@ The flavors in use are `sno-4-22` (the default of the full-install workflows) an
 runs). The repository `quay.io/osac-project/cluster-flavors` is private, so the pull needs a quay login, which the
 workflows set up themselves; a host without the flavors pulls them on its first job. Together they take about 130 GB.
 
+Once the host has its Vault agent (step 2b), `sudo scripts/runners/pull-cluster-flavors.sh` pulls both with the login the jobs use
+(the CI quay robot account from Vault) and removes the login again; the commands below are the same thing by hand.
+
 As `github-runner`, pull the required cluster flavors:
 
 ```bash
