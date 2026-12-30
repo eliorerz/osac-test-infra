@@ -93,9 +93,26 @@ tunnels via SSH into the central Vault and fetches its own AppRole
 
 ```bash
 cd osac-test-infra
-export VAULT_TOKEN='<central vault root token>'   # from the central host's ~/.vault-server/.vault-init.json
+export VAULT_TOKEN='<central vault root token>'   # from the backup of the central vault's init output (see below)
 ./vault/scripts/vault-setup.sh --agent osac-ci-1.redhat.com
 ```
+
+**The root token.** On `osac-ci-1` the central Vault is a container run by root and the init file is *not* on the
+machine, so there is no `~/.vault-server/.vault-init.json` to read there; use the backup copy that was taken when the
+central Vault was initialized. Do not put the token on a command line or in a file on the agent: pass it on stdin
+(`ssh root@<host> 'IFS= read -r VAULT_TOKEN; export VAULT_TOKEN; runuser -l github-runner -w VAULT_TOKEN -c ...'`).
+
+**The tunnel key.** The script generates `~/.vault-server/.ssh/vault_tunnel_ed25519` (comment `vault-tunnel@<hostname>`)
+and then waits for you to authorize it on the central host. Authorize it in `github-runner`'s `authorized_keys` on
+`osac-ci-1` with exactly the options every existing agent has, so the key can do nothing but forward to Vault:
+
+```
+restrict,port-forwarding,permitopen="127.0.0.1:8200",permitopen="localhost:8200",command="/bin/false" ssh-ed25519 AAAA... vault-tunnel@<hostname>
+```
+
+To set up several hosts without the pause, create the key on each (`ssh-keygen -t ed25519 -N '' -f ~/.vault-server/.ssh/vault_tunnel_ed25519 -C
+"vault-tunnel@$(hostname)"` as `github-runner`), authorize them all on the central host, then run the script with
+`VAULT_AGENT_KEY_AUTHORIZED=1`.
 
 **Before running this**, make sure `osac-ci-1.redhat.com` resolves to the
 central host's **public** IP in this machine's `/etc/hosts` (check an
