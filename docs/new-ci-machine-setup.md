@@ -37,7 +37,7 @@ This runs all steps in order:
 
 | Step | What it does |
 |------|-------------|
-| `packages` | Install system packages: libvirt, qemu-kvm, podman, haproxy, pigz, skopeo, jq, etc. Holds libvirt at 12.8 (`scripts/pin-libvirt.sh`): 12.9+ writes dnsmasq files that dnsmasq cannot read, so cluster clones never get their address and every E2E job fails at "Boot cluster clone". |
+| `packages` | Install system packages: libvirt, qemu-kvm, podman, haproxy, pigz, skopeo, jq, etc. Holds libvirt at 12.8 and crun at 1.28 (`scripts/pin-packages.sh`): libvirt 12.9+ writes dnsmasq files that dnsmasq cannot read, so cluster clones never get their address (jobs fail at "Boot cluster clone"), and crun 1.31 fails containers started with `--cap-drop all` (caas and bmaas jobs fail at "Setup virtual BareMetalHosts"). |
 | `runner-user` | Create `github-runner` user with libvirt group, passwordless sudo, and SSH keys |
 | `services` | Enable libvirtd, haproxy (SNI config), podman.socket; open firewall ports |
 | `oc` | Install OpenShift CLI from official mirror |
