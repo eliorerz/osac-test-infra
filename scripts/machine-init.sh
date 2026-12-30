@@ -136,6 +136,9 @@ install_packages() {
     # ansible-builder is needed for building AAP execution-environment images
     python3 -m pip install --quiet ansible-builder
 
+    # libvirt 12.9+ writes dnsmasq hostsfiles unreadable by dnsmasq, which breaks every cluster clone boot.
+    "${SCRIPT_DIR}/pin-libvirt.sh"
+
     echo "    Done."
 }
 

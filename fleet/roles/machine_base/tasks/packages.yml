@@ -30,6 +30,15 @@
       - iputils
     state: present
 
+# libvirt 12.9+ writes the dnsmasq hostsfiles as 0600, dnsmasq cannot read them and the cluster clones never get
+# their reserved address. See scripts/pin-libvirt.sh.
+- name: Pin libvirt to a version that works with the cluster clones
+  ansible.builtin.script: "{{ playbook_dir }}/../../scripts/pin-libvirt.sh"
+  environment:
+    LIBVIRT_VERSION: "{{ libvirt_version | default('12.8.0-1.el10') }}"
+  register: _libvirt_pin
+  changed_when: "'->' in _libvirt_pin.stdout"
+
 - name: Install ansible-builder (needed for AAP execution-environment images)
   ansible.builtin.pip:
     name: ansible-builder
